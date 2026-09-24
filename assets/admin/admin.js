@@ -149,6 +149,10 @@
 	// The REST endpoint's per_page ceiling.
 	const GALLERY_PAGE_SIZE = 100;
 
+	// Rows shown per page in the on-screen table (independent of the fetch
+	// page size above, which just controls how the full list is pulled in).
+	const GALLERY_LIST_PAGE_SIZE = 20;
+
 	/**
 	 * How each sortable column is read and ordered.
 	 *
@@ -194,21 +198,24 @@
 		const params  = new URLSearchParams( window.location.search );
 		const orderby = params.get( 'orderby' );
 		const order   = params.get( 'order' );
+		const paged   = parseInt( params.get( 'paged' ), 10 );
 
 		return {
 			orderby: GALLERY_SORTS[ orderby ] ? orderby : 'date',
 			order:   'asc' === order ? 'asc' : 'desc',
+			page:    paged > 0 ? paged : 1,
 		};
 	}
 
 	/**
-	 * Mirror the sort into the address bar so it survives a reload and can be
-	 * linked to, without navigating away and refetching.
+	 * Mirror the sort and current page into the address bar so it survives a
+	 * reload and can be linked to, without navigating away and refetching.
 	 */
 	function writeGallerySort( state ) {
 		const url = new URL( window.location.href );
 		url.searchParams.set( 'orderby', state.orderby );
 		url.searchParams.set( 'order', state.order );
+		url.searchParams.set( 'paged', state.page || 1 );
 		window.history.replaceState( null, '', url );
 	}
 
@@ -276,6 +283,31 @@
 		</th>`;
 	}
 
+	/**
+	 * The tablenav bar below the gallery table: an item count, plus prev/next
+	 * and jump-to-page controls when there's more than one page.
+	 */
+	function galleryPaginationHtml( page, totalPages, totalItems ) {
+		const pager = totalPages > 1 ? `
+			<div class="bltgallery-pagination">
+				<button type="button" class="button bltgallery-page-btn" data-page="1" aria-label="First page"${ page <= 1 ? ' disabled' : '' }>&laquo;</button>
+				<button type="button" class="button bltgallery-page-btn" data-page="${ page - 1 }" aria-label="Previous page"${ page <= 1 ? ' disabled' : '' }>&lsaquo;</button>
+				<span class="bltgallery-pagination__status">
+					Page <input type="number" class="bltgallery-page-input" min="1" max="${ totalPages }" value="${ page }"> of ${ fmtInt( totalPages ) }
+				</span>
+				<button type="button" class="button bltgallery-page-btn" data-page="${ page + 1 }" aria-label="Next page"${ page >= totalPages ? ' disabled' : '' }>&rsaquo;</button>
+				<button type="button" class="button bltgallery-page-btn" data-page="${ totalPages }" aria-label="Last page"${ page >= totalPages ? ' disabled' : '' }>&raquo;</button>
+			</div>
+		` : '';
+
+		return `
+			<div class="bltgallery-tablenav">
+				<span class="bltgallery-tablenav__count">${ fmtInt( totalItems ) } item${ 1 === totalItems ? '' : 's' }</span>
+				${ pager }
+			</div>
+		`;
+	}
+
 	function renderGalleryTable( container, galleries, listUrl, state ) {
 		state = state || readGallerySort();
 
@@ -296,9 +328,17 @@
 			if ( ! present.has( id ) ) state.selected.delete( id );
 		} );
 
-		const ordered = sortGalleries( galleries, state );
+		const ordered    = sortGalleries( galleries, state );
+		const totalPages = Math.max( 1, Math.ceil( ordered.length / GALLERY_LIST_PAGE_SIZE ) );
 
-		const rows = ordered.map( ( g ) => {
+		// Clamp so a stale `paged` URL param (or a page emptied by deleting
+		// its last rows) always lands on a real page instead of a blank one.
+		state.page = Math.min( Math.max( parseInt( state.page, 10 ) || 1, 1 ), totalPages );
+
+		const pageStart = ( state.page - 1 ) * GALLERY_LIST_PAGE_SIZE;
+		const pageItems = ordered.slice( pageStart, pageStart + GALLERY_LIST_PAGE_SIZE );
+
+		const rows = pageItems.map( ( g ) => {
 			const id     = parseInt( g.id, 10 );
 			const albums = Array.isArray( g.settings && g.settings.albums )
 				? g.settings.albums
@@ -338,7 +378,7 @@
 			`;
 		} ).join( '' );
 
-		const allChecked = ordered.length > 0 && ordered.every( ( g ) => state.selected.has( parseInt( g.id, 10 ) ) );
+		const allChecked = pageItems.length > 0 && pageItems.every( ( g ) => state.selected.has( parseInt( g.id, 10 ) ) );
 
 		container.innerHTML = `
 			<div class="bltgallery-bulkbar">
@@ -364,16 +404,35 @@
 				</thead>
 				<tbody>${ rows }</tbody>
 			</table>
+			${ galleryPaginationHtml( state.page, totalPages, ordered.length ) }
 		`;
 
-		wireGallerySelection( container, ordered, galleries, listUrl, state );
+		wireGallerySelection( container, pageItems, galleries, listUrl, state );
 
 		container.querySelectorAll( '.bltgallery-sort' ).forEach( ( btn ) => {
 			btn.addEventListener( 'click', () => {
-				const next = { orderby: btn.dataset.sort, order: btn.dataset.next, selected: state.selected };
+				const next = { orderby: btn.dataset.sort, order: btn.dataset.next, selected: state.selected, page: 1 };
 				writeGallerySort( next );
 				renderGalleryTable( container, galleries, listUrl, next );
 			} );
+		} );
+
+		container.querySelectorAll( '.bltgallery-page-btn' ).forEach( ( btn ) => {
+			btn.addEventListener( 'click', () => {
+				const page = parseInt( btn.dataset.page, 10 );
+				if ( ! page || page < 1 ) return;
+				const next = { orderby: state.orderby, order: state.order, selected: state.selected, page };
+				writeGallerySort( next );
+				renderGalleryTable( container, galleries, listUrl, next );
+			} );
+		} );
+
+		const pageInput = container.querySelector( '.bltgallery-page-input' );
+		pageInput?.addEventListener( 'change', () => {
+			const page = parseInt( pageInput.value, 10 ) || 1;
+			const next = { orderby: state.orderby, order: state.order, selected: state.selected, page };
+			writeGallerySort( next );
+			renderGalleryTable( container, galleries, listUrl, next );
 		} );
 
 		container.querySelectorAll( '.bltgallery-delete-btn' ).forEach( ( btn ) => {
@@ -401,7 +460,7 @@
 	 * Checkbox behaviour for the gallery table: individual ticks, the header
 	 * select-all, shift-click ranges, and the Delete selected button.
 	 */
-	function wireGallerySelection( container, ordered, galleries, listUrl, state ) {
+	function wireGallerySelection( container, pageItems, galleries, listUrl, state ) {
 		const boxes   = [ ...container.querySelectorAll( '.bltgallery-row-check' ) ];
 		const all     = container.querySelector( '.bltgallery-check-all' );
 		const button  = container.querySelector( '.bltgallery-bulk-delete' );
