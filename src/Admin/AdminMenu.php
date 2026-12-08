@@ -487,6 +487,18 @@ class AdminMenu {
 		];
 	}
 
+	/**
+	 * Cache-busting version for an admin asset: the plugin version plus the
+	 * file's modification time. The plugin version alone is not enough —
+	 * builds that share a version number would be paired with whatever copy
+	 * of the file a browser, CDN or optimisation plugin cached from the
+	 * previous build, i.e. new markup with old CSS/JS.
+	 */
+	private static function asset_version( string $relative ): string {
+		$file = BLT_GALLERY_PLUGIN_DIR . $relative;
+		return file_exists( $file ) ? BLT_GALLERY_VERSION . '.' . filemtime( $file ) : BLT_GALLERY_VERSION;
+	}
+
 	public function enqueue_assets( string $hook ): void {
 		if ( ! str_contains( $hook, self::MENU_SLUG ) ) {
 			return;
@@ -547,14 +559,23 @@ class AdminMenu {
 			'bltgallery-admin',
 			BLT_GALLERY_PLUGIN_URL . 'assets/admin/admin.css',
 			[],
-			BLT_GALLERY_VERSION
+			self::asset_version( 'assets/admin/admin.css' )
+		);
+
+		// Rotate / crop tools used by the gallery editor's "Edit image" dialog.
+		wp_enqueue_script(
+			'bltgallery-image-editor',
+			BLT_GALLERY_PLUGIN_URL . 'assets/admin/image-editor.js',
+			[],
+			self::asset_version( 'assets/admin/image-editor.js' ),
+			true
 		);
 
 		wp_enqueue_script(
 			'bltgallery-admin',
 			BLT_GALLERY_PLUGIN_URL . 'assets/admin/admin.js',
-			[],
-			BLT_GALLERY_VERSION,
+			[ 'bltgallery-image-editor' ],
+			self::asset_version( 'assets/admin/admin.js' ),
 			true
 		);
 
@@ -852,16 +873,60 @@ class AdminMenu {
 		</div>
 
 		<!-- Image editor modal (opens when the user clicks "Edit" on a tile) -->
-		<dialog id="bltgallery-image-modal" class="bltgallery-modal">
+		<dialog id="bltgallery-image-modal" class="bltgallery-modal bltgallery-modal--image">
 			<form method="dialog" class="bltgallery-modal__form" id="bltgallery-image-form">
 				<header class="bltgallery-modal__header">
 					<h2><?php esc_html_e( 'Edit image', 'bltgallery' ); ?></h2>
 					<button type="button" class="bltgallery-modal__close" aria-label="<?php esc_attr_e( 'Close', 'bltgallery' ); ?>" data-close>&times;</button>
 				</header>
+				<div class="bltgallery-modal__error notice notice-error inline" role="alert" hidden><p></p></div>
 				<div class="bltgallery-modal__body">
-					<figure class="bltgallery-modal__preview">
-						<img id="bltgallery-image-modal-thumb" src="" alt="">
-					</figure>
+					<div class="bltgallery-image-editor">
+						<div class="bltgallery-image-editor__stage" data-blt-stage>
+							<img id="bltgallery-image-modal-thumb" class="bltgallery-image-editor__fallback" src="" alt="">
+							<canvas class="bltgallery-image-editor__canvas" data-blt-canvas hidden></canvas>
+							<div class="bltgallery-image-editor__crop" data-blt-cropbox tabindex="0" role="group" hidden
+								aria-label="<?php esc_attr_e( 'Crop area. Drag to move, drag the handles to resize; arrow keys move it, Shift + arrow keys resize it, Enter applies.', 'bltgallery' ); ?>">
+								<?php foreach ( [ 'nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w' ] as $handle ) : ?>
+									<span class="bltgallery-image-editor__handle bltgallery-image-editor__handle--<?php echo esc_attr( $handle ); ?>" data-handle="<?php echo esc_attr( $handle ); ?>"></span>
+								<?php endforeach; ?>
+							</div>
+						</div>
+						<p class="bltgallery-image-editor__dims" data-blt-dims aria-live="polite"></p>
+						<div class="bltgallery-image-editor__toolbar" data-blt-tools="view" role="toolbar" aria-label="<?php esc_attr_e( 'Image tools', 'bltgallery' ); ?>" hidden>
+							<button type="button" class="button" data-blt-action="rotate-left">
+								<span class="dashicons dashicons-image-rotate-left" aria-hidden="true"></span>
+								<?php esc_html_e( 'Rotate left', 'bltgallery' ); ?>
+							</button>
+							<button type="button" class="button" data-blt-action="rotate-right">
+								<span class="dashicons dashicons-image-rotate-right" aria-hidden="true"></span>
+								<?php esc_html_e( 'Rotate right', 'bltgallery' ); ?>
+							</button>
+							<button type="button" class="button" data-blt-action="crop">
+								<span class="dashicons dashicons-image-crop" aria-hidden="true"></span>
+								<?php esc_html_e( 'Crop', 'bltgallery' ); ?>
+							</button>
+							<button type="button" class="button-link" data-blt-action="reset" hidden>
+								<?php esc_html_e( 'Reset to original', 'bltgallery' ); ?>
+							</button>
+						</div>
+						<div class="bltgallery-image-editor__toolbar" data-blt-tools="crop" role="toolbar" aria-label="<?php esc_attr_e( 'Crop tools', 'bltgallery' ); ?>" hidden>
+							<label class="bltgallery-image-editor__aspect">
+								<span><?php esc_html_e( 'Aspect ratio', 'bltgallery' ); ?></span>
+								<select data-blt-aspect>
+									<option value="free"><?php esc_html_e( 'Freeform', 'bltgallery' ); ?></option>
+									<option value="original"><?php esc_html_e( 'Original', 'bltgallery' ); ?></option>
+									<option value="1:1"><?php esc_html_e( 'Square (1:1)', 'bltgallery' ); ?></option>
+									<option value="4:3"><?php esc_html_e( 'Landscape (4:3)', 'bltgallery' ); ?></option>
+									<option value="3:4"><?php esc_html_e( 'Portrait (3:4)', 'bltgallery' ); ?></option>
+									<option value="16:9"><?php esc_html_e( 'Widescreen (16:9)', 'bltgallery' ); ?></option>
+								</select>
+							</label>
+							<button type="button" class="button button-primary" data-blt-action="apply-crop"><?php esc_html_e( 'Apply crop', 'bltgallery' ); ?></button>
+							<button type="button" class="button" data-blt-action="cancel-crop"><?php esc_html_e( 'Cancel crop', 'bltgallery' ); ?></button>
+						</div>
+						<p class="bltgallery-image-editor__note" data-blt-note hidden></p>
+					</div>
 					<div class="bltgallery-modal__fields">
 						<label>
 							<span><?php esc_html_e( 'Title', 'bltgallery' ); ?></span>
