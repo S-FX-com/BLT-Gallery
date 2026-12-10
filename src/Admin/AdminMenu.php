@@ -522,6 +522,17 @@ class AdminMenu {
 			BLT_GALLERY_VERSION
 		);
 
+		// The gallery editor's "+ Add from media library" button opens the
+		// WordPress media modal too. Same condition render_galleries_page()
+		// uses to show the editor, so the list screen stays as it was.
+		if (
+			self::MENU_SLUG === $current_page
+			&& 'edit' === sanitize_key( wp_unslash( $_GET['action'] ?? '' ) )
+			&& (int) ( $_GET['gallery_id'] ?? 0 ) > 0
+		) {
+			wp_enqueue_media();
+		}
+
 		// The slider builder lets editors add images straight from the media
 		// library, so it needs the WordPress media modal scripts. It also loads
 		// the front-end bundle so the live preview renders + behaves exactly as
