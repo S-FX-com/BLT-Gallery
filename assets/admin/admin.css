@@ -793,6 +793,222 @@
 	background: #f9fafb;
 }
 
+/* ── Image edit modal: rotate / crop tools (assets/admin/image-editor.js) ── */
+
+/*
+ * Never taller than the viewport: header and footer (Save / Cancel) stay in
+ * view and only the body scrolls, at any screen size or browser zoom. The
+ * dialog and its form share one max-height; the dialog's own overflow is a
+ * safety net only.
+ */
+.bltgallery-modal--image {
+	max-width: 960px;
+	width: calc(100vw - 2rem);
+	max-height: calc(100vh - 2rem);
+	max-height: calc(100dvh - 2rem);
+	overflow: auto;
+}
+
+.bltgallery-modal--image .bltgallery-modal__form {
+	max-height: calc(100vh - 2rem);
+	max-height: calc(100dvh - 2rem);
+}
+
+.bltgallery-modal--image .bltgallery-modal__header,
+.bltgallery-modal--image .bltgallery-modal__error,
+.bltgallery-modal--image .bltgallery-modal__footer {
+	flex: 0 0 auto;
+}
+
+.bltgallery-modal--image .bltgallery-modal__body {
+	flex: 1 1 auto;
+	min-height: 0;
+	overflow-y: auto;
+	overscroll-behavior: contain;
+	align-items: start;
+	/* Preview left, fields right; neither column can push the other. */
+	grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+}
+
+.bltgallery-modal--image .bltgallery-modal__fields {
+	min-width: 0;
+}
+
+.bltgallery-modal--image .bltgallery-modal__fields input,
+.bltgallery-modal--image .bltgallery-modal__fields textarea {
+	box-sizing: border-box;
+	width: 100%;
+	max-width: 100%;
+}
+
+/* Stacked (preview above the fields) at WordPress's own mobile breakpoint. */
+@media (max-width: 782px) {
+	.bltgallery-modal--image .bltgallery-modal__body {
+		grid-template-columns: minmax(0, 1fr);
+	}
+}
+
+@media (max-width: 600px) {
+	.bltgallery-modal--image {
+		width: calc(100vw - 1rem);
+		max-height: calc(100vh - 1rem);
+		max-height: calc(100dvh - 1rem);
+	}
+
+	.bltgallery-modal--image .bltgallery-modal__form {
+		max-height: calc(100vh - 1rem);
+		max-height: calc(100dvh - 1rem);
+	}
+
+	.bltgallery-modal--image .bltgallery-modal__header,
+	.bltgallery-modal--image .bltgallery-modal__body,
+	.bltgallery-modal--image .bltgallery-modal__footer {
+		padding-left: 0.8rem;
+		padding-right: 0.8rem;
+	}
+}
+
+.bltgallery-modal__error {
+	margin: 0.8rem 1.1rem 0 !important;
+}
+
+.bltgallery-modal__error[hidden] {
+	display: none !important;
+}
+
+.bltgallery-image-editor {
+	display: flex;
+	flex-direction: column;
+	gap: 0.5rem;
+	min-width: 0;
+}
+
+.bltgallery-image-editor [hidden] {
+	display: none !important;
+}
+
+.bltgallery-image-editor__stage {
+	position: relative;
+	/* Side-by-side: leave room in the viewport for header, tools and footer. */
+	height: clamp(180px, calc(100vh - 360px), 460px);
+	height: clamp(180px, calc(100dvh - 360px), 460px);
+	overflow: hidden;
+	border-radius: 6px;
+	background-color: #e5e7eb;
+	background-image:
+		linear-gradient(45deg, #f3f4f6 25%, transparent 25%, transparent 75%, #f3f4f6 75%),
+		linear-gradient(45deg, #f3f4f6 25%, transparent 25%, transparent 75%, #f3f4f6 75%);
+	background-position: 0 0, 8px 8px;
+	background-size: 16px 16px;
+}
+
+/* Stacked: the body scrolls to the fields below, so the preview can use more. */
+@media (max-width: 782px) {
+	.bltgallery-image-editor__stage {
+		height: clamp(180px, 45vh, 420px);
+		height: clamp(180px, 45dvh, 420px);
+	}
+}
+
+/* Shown while the editable copy loads, or for types that cannot be edited. */
+.bltgallery-image-editor__fallback {
+	position: absolute;
+	inset: 0;
+	width: 100%;
+	height: 100%;
+	max-width: 100%;
+	object-fit: contain;
+}
+
+.bltgallery-image-editor__canvas {
+	position: absolute;
+	display: block;
+	box-shadow: 0 1px 4px rgba(15, 23, 42, 0.25);
+}
+
+.bltgallery-image-editor__crop {
+	position: absolute;
+	box-sizing: border-box;
+	border: 1px solid #fff;
+	outline: 1px solid rgba(15, 23, 42, 0.6);
+	/* Dim everything outside the crop; the stage clips the shadow. */
+	box-shadow: 0 0 0 9999px rgba(15, 23, 42, 0.55);
+	cursor: move;
+	touch-action: none;
+	/* Rule-of-thirds guides. */
+	background-image:
+		linear-gradient(to right, transparent calc(33.333% - 0.5px), rgba(255, 255, 255, 0.55) calc(33.333% - 0.5px), rgba(255, 255, 255, 0.55) calc(33.333% + 0.5px), transparent calc(33.333% + 0.5px), transparent calc(66.666% - 0.5px), rgba(255, 255, 255, 0.55) calc(66.666% - 0.5px), rgba(255, 255, 255, 0.55) calc(66.666% + 0.5px), transparent calc(66.666% + 0.5px)),
+		linear-gradient(to bottom, transparent calc(33.333% - 0.5px), rgba(255, 255, 255, 0.55) calc(33.333% - 0.5px), rgba(255, 255, 255, 0.55) calc(33.333% + 0.5px), transparent calc(33.333% + 0.5px), transparent calc(66.666% - 0.5px), rgba(255, 255, 255, 0.55) calc(66.666% - 0.5px), rgba(255, 255, 255, 0.55) calc(66.666% + 0.5px), transparent calc(66.666% + 0.5px));
+}
+
+.bltgallery-image-editor__crop:focus-visible {
+	outline: 2px solid #2271b1;
+	outline-offset: 1px;
+}
+
+.bltgallery-image-editor__handle {
+	--blt-handle: 14px;
+	position: absolute;
+	width: var(--blt-handle);
+	height: var(--blt-handle);
+	margin: calc(var(--blt-handle) / -2);
+	box-sizing: border-box;
+	background: #fff;
+	border: 1px solid #2271b1;
+	border-radius: 2px;
+	touch-action: none;
+}
+
+@media (pointer: coarse) {
+	.bltgallery-image-editor__handle {
+		--blt-handle: 24px;
+	}
+}
+
+.bltgallery-image-editor__handle--nw { left: 0;   top: 0;    cursor: nwse-resize; }
+.bltgallery-image-editor__handle--n  { left: 50%; top: 0;    cursor: ns-resize; }
+.bltgallery-image-editor__handle--ne { left: 100%; top: 0;   cursor: nesw-resize; }
+.bltgallery-image-editor__handle--e  { left: 100%; top: 50%; cursor: ew-resize; }
+.bltgallery-image-editor__handle--se { left: 100%; top: 100%; cursor: nwse-resize; }
+.bltgallery-image-editor__handle--s  { left: 50%; top: 100%; cursor: ns-resize; }
+.bltgallery-image-editor__handle--sw { left: 0;   top: 100%; cursor: nesw-resize; }
+.bltgallery-image-editor__handle--w  { left: 0;   top: 50%;  cursor: ew-resize; }
+
+.bltgallery-image-editor__dims {
+	margin: 0;
+	min-height: 1.2em;
+	color: #475569;
+	font-size: 12px;
+}
+
+.bltgallery-image-editor__toolbar {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.4rem;
+}
+
+.bltgallery-image-editor__toolbar .button .dashicons {
+	width: 16px;
+	height: 16px;
+	margin: -2px 2px 0 -2px;
+	font-size: 16px;
+	vertical-align: middle;
+}
+
+.bltgallery-image-editor__aspect {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.35rem;
+	font-size: 12px;
+}
+
+.bltgallery-image-editor__note {
+	margin: 0;
+	color: #64748b;
+	font-size: 12px;
+}
+
 /* ── Album editor modal (lightbox: rename + pick galleries) ─────────── */
 
 .bltgallery-album-modal {

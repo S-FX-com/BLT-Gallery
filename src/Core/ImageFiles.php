@@ -58,17 +58,37 @@ class ImageFiles {
 
 		$keys = [];
 
-		if ( $image->s3_key ) {
-			$keys[] = (string) $image->s3_key;
-		}
+		// An edited image's preserved original goes with it. Callers group
+		// keys by the image's driver, so only keys on that same backend.
+		foreach ( self::files_of( $image ) as $part ) {
+			if ( $part->storage_driver !== $image->storage_driver ) {
+				continue;
+			}
 
-		foreach ( (array) ( $image->meta['thumbs'] ?? [] ) as $thumb ) {
-			if ( ! empty( $thumb['s3_key'] ) ) {
-				$keys[] = (string) $thumb['s3_key'];
+			if ( $part->s3_key ) {
+				$keys[] = (string) $part->s3_key;
+			}
+
+			foreach ( (array) ( $part->meta['thumbs'] ?? [] ) as $thumb ) {
+				if ( ! empty( $thumb['s3_key'] ) ) {
+					$keys[] = (string) $thumb['s3_key'];
+				}
 			}
 		}
 
 		return $keys;
+	}
+
+	/**
+	 * The image itself plus, when it has been edited, its preserved
+	 * original (see ImageEditor) — every set of files it owns.
+	 *
+	 * @return Image[]
+	 */
+	private static function files_of( Image $image ): array {
+		$original = $image->get_original();
+
+		return $original ? [ $image, $original ] : [ $image ];
 	}
 
 	/**
@@ -82,23 +102,25 @@ class ImageFiles {
 	// ------------------------------------------------------------------
 
 	private static function purge_remote( Image $image ): int {
-		$client = self::client( $image->storage_driver );
-
-		if ( ! $client ) {
-			return 0;
-		}
-
 		$removed = 0;
 
-		if ( $image->s3_key ) {
-			$client->delete( $image->s3_key );
-			$removed++;
-		}
+		foreach ( self::files_of( $image ) as $part ) {
+			$client = self::client( $part->storage_driver );
 
-		foreach ( (array) ( $image->meta['thumbs'] ?? [] ) as $thumb ) {
-			if ( ! empty( $thumb['s3_key'] ) ) {
-				$client->delete( (string) $thumb['s3_key'] );
+			if ( ! $client ) {
+				continue;
+			}
+
+			if ( $part->s3_key ) {
+				$client->delete( $part->s3_key );
 				$removed++;
+			}
+
+			foreach ( (array) ( $part->meta['thumbs'] ?? [] ) as $thumb ) {
+				if ( ! empty( $thumb['s3_key'] ) ) {
+					$client->delete( (string) $thumb['s3_key'] );
+					$removed++;
+				}
 			}
 		}
 
@@ -110,15 +132,19 @@ class ImageFiles {
 
 		$paths = [];
 
-		if ( $image->local_path ) {
-			$paths[] = (string) $image->local_path;
-		}
+		foreach ( self::files_of( $image ) as $part ) {
+			if ( $part->local_path ) {
+				$paths[] = (string) $part->local_path;
+			}
 
-		foreach ( (array) ( $image->meta['thumbs'] ?? [] ) as $thumb ) {
-			if ( ! empty( $thumb['path'] ) ) {
-				$paths[] = (string) $thumb['path'];
+			foreach ( (array) ( $part->meta['thumbs'] ?? [] ) as $thumb ) {
+				if ( ! empty( $thumb['path'] ) ) {
+					$paths[] = (string) $thumb['path'];
+				}
 			}
 		}
+
+		$paths = array_unique( $paths );
 
 		foreach ( $paths as $path ) {
 			// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged

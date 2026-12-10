@@ -960,11 +960,13 @@
 
 			li.querySelector( '.zyg-img-edit' ).addEventListener( 'click', () => {
 				openImageEditor( img, galleryId, ( updated ) => {
-					// Keep the in-memory model in sync so re-opens show fresh values.
-					img.title    = updated.title;
-					img.alt_text = updated.alt_text;
-					img.caption  = updated.caption;
+					// Keep the in-memory model in sync so re-opens show fresh
+					// values — including a new file after a rotate/crop.
+					Object.assign( img, updated );
 					nameEl.textContent = updated.title || updated.alt_text || updated.filename;
+					const tileImg = li.querySelector( 'img' );
+					tileImg.src = updated.thumb_url || updated.url;
+					tileImg.alt = updated.alt_text || updated.filename;
 				} );
 			} );
 
@@ -1006,6 +1008,8 @@
 		const caption = dialog.querySelector( '#bltgallery-image-modal-caption' );
 		const submit  = dialog.querySelector( '#bltgallery-image-modal-save' );
 
+		const errorBox = dialog.querySelector( '.bltgallery-modal__error' );
+
 		thumb.src      = img.thumb_url || img.url || '';
 		thumb.alt      = img.alt_text || img.filename || '';
 		title.value    = img.title    || '';
@@ -1013,17 +1017,78 @@
 		caption.value  = img.caption  || '';
 		title.placeholder = img.filename || '';
 
+		// Errors show inside the dialog — the page notice sits behind it.
+		const showError = ( msg ) => {
+			errorBox.querySelector( 'p' ).textContent = msg || '';
+			errorBox.hidden = ! msg;
+		};
+		showError( '' );
+
+		// Rotate / crop tools (assets/admin/image-editor.js). Fresh per open;
+		// the dialog element itself is shared by every tile.
+		dialog._bltTools?.destroy();
+		const tools = window.BltGalleryImageEditor
+			? window.BltGalleryImageEditor.create( dialog, img, { onChange: syncSaveButton } )
+			: null;
+		dialog._bltTools = tools;
+
+		function syncSaveButton() {
+			const cropping = tools && tools.isCropping();
+			submit.disabled = !! cropping;
+			submit.title    = cropping ? 'Apply or cancel the crop first.' : '';
+		}
+		syncSaveButton();
+
+		// Ask before throwing away an unsaved rotate/crop.
+		const confirmDiscard = () =>
+			! ( tools && tools.hasChanges() ) ||
+			window.confirm( 'Discard your unsaved rotate/crop changes to this image?' );
+
 		dialog.querySelectorAll( '[data-close]' ).forEach( ( btn ) => {
-			btn.onclick = () => dialog.close();
+			btn.onclick = () => {
+				if ( confirmDiscard() ) {
+					dialog.close();
+				}
+			};
 		} );
+		// Escape key.
+		dialog.oncancel = ( e ) => {
+			if ( ! confirmDiscard() ) {
+				e.preventDefault();
+			}
+		};
+		dialog.onclose = () => {
+			// The close event is queued, so it can arrive after the dialog
+			// was already re-opened for another image; leave that one alone.
+			if ( dialog.open ) {
+				return;
+			}
+			tools?.destroy();
+			if ( dialog._bltTools === tools ) {
+				dialog._bltTools = null;
+			}
+		};
 
 		// Replace any prior submit handler so we don't double-save.
 		form.onsubmit = async ( e ) => {
 			e.preventDefault();
+			if ( tools && tools.isCropping() ) {
+				return;
+			}
 			submit.disabled = true;
 			const originalText = submit.textContent;
 			submit.textContent = 'Saving…';
+			showError( '' );
+			let edited = null;
 			try {
+				// The picture first: if it fails, nothing else is saved and
+				// the dialog stays open with the edit intact to retry.
+				if ( tools && tools.needsSave() ) {
+					edited = await api( `/galleries/${ galleryId }/images/${ img.id }/edit`, {
+						method: 'POST',
+						body:   tools.payload(),
+					} );
+				}
 				const updated = await api( `/galleries/${ galleryId }/images/${ img.id }`, {
 					method: 'PATCH',
 					body:   {
@@ -1034,21 +1099,34 @@
 				} );
 				onSaved( updated );
 				dialog.close();
-				showNotice( 'Image updated.' );
+				showNotice( edited ? 'Image saved. Thumbnails were regenerated.' : 'Image updated.' );
 			} catch ( err ) {
-				showNotice( err.message, 'error' );
+				// A saved edit stays saved even if the text fields failed.
+				if ( edited ) {
+					onSaved( edited );
+					dialog.close();
+					showNotice( 'The image edit was saved, but the title/alt/caption were not: ' + err.message, 'error' );
+				} else {
+					showError( err.message );
+				}
 			} finally {
-				submit.disabled = false;
 				submit.textContent = originalText;
+				syncSaveButton();
 			}
 		};
 
+		// Every open starts with the preview in view. Focusing the title must
+		// not scroll the dialog body: on short screens that would push the
+		// preview and its tools out of sight.
+		const body = dialog.querySelector( '.bltgallery-modal__body' );
+		if ( body ) body.scrollTop = 0;
+
 		if ( typeof dialog.showModal === 'function' ) {
 			dialog.showModal();
-			setTimeout( () => title.focus(), 50 );
+			setTimeout( () => title.focus( { preventScroll: true } ), 50 );
 		} else {
 			dialog.setAttribute( 'open', '' );
-			title.focus();
+			title.focus( { preventScroll: true } );
 		}
 	}
 

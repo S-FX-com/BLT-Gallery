@@ -63,6 +63,10 @@ class ImageProcessor {
 			throw new \RuntimeException( 'Image editor error: ' . $editor->get_error_message() );
 		}
 
+		// Record the dimensions the image is displayed at, not its raw pixel
+		// grid, so a portrait photo stored sideways + EXIF tag reads as portrait.
+		$this->apply_exif_orientation( $editor );
+
 		$size     = $editor->get_size();
 		$width    = (int) ( $size['width'] ?? 0 );
 		$height   = (int) ( $size['height'] ?? 0 );
@@ -114,6 +118,10 @@ class ImageProcessor {
 				continue;
 			}
 
+			// Thumbnails are saved without EXIF, so the orientation has to be
+			// baked into their pixels or they come out sideways.
+			$this->apply_exif_orientation( $thumb_editor );
+
 			// Skip generation entirely when the source is already smaller
 			// than the target — matches WordPress core behaviour.
 			$dims = image_resize_dimensions(
@@ -163,6 +171,40 @@ class ImageProcessor {
 		}
 
 		return $thumbs;
+	}
+
+	/**
+	 * Rotate/flip an editor's in-memory image upright according to its EXIF
+	 * Orientation tag.
+	 *
+	 * Cameras and phones usually store a portrait photo as landscape pixels
+	 * plus an Orientation tag, and most "rotate" tools only change that tag.
+	 * wp_get_image_editor() loads the raw pixels and ignores the tag; core
+	 * only applies it inside wp_create_image_subsizes(), which this plugin
+	 * does not use. Without this step, thumbnails (written without EXIF) come
+	 * out sideways and the stored width/height are swapped.
+	 *
+	 * Uses core's WP_Image_Editor::maybe_exif_rotate(), so the
+	 * `wp_image_maybe_exif_rotate` filter is honoured and Imagick resets the
+	 * tag on the rotated image (no double rotation). Only the in-memory copy
+	 * changes: the original file on disk is left exactly as uploaded. A
+	 * failure is non-fatal: the image is then processed as it was before.
+	 *
+	 * @param \WP_Image_Editor $editor Editor holding a freshly loaded image.
+	 */
+	public function apply_exif_orientation( \WP_Image_Editor $editor ): void {
+		$editor->maybe_exif_rotate();
+	}
+
+	/**
+	 * Generate the standard thumbnail set for an image file that already
+	 * sits in its gallery folder — used by ImageEditor for edited copies.
+	 *
+	 * @param string $path Absolute path to the image file.
+	 * @return array Same shape as meta['thumbs'].
+	 */
+	public function build_thumbnails( string $path ): array {
+		return $this->generate_thumbnails( trailingslashit( dirname( $path ) ), basename( $path ) );
 	}
 
 	/**
