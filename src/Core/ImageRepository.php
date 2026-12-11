@@ -45,6 +45,39 @@ class ImageRepository {
 		return array_map( [ Image::class, 'from_row' ], $rows ?: [] );
 	}
 
+	/**
+	 * Every file name a gallery's rows record: each image's current file,
+	 * plus the preserved original behind each edited image. Lets a new
+	 * upload avoid a name whose file only lives in a bucket now.
+	 *
+	 * @return string[]
+	 */
+	public static function filenames_in_gallery( int $gallery_id ): array {
+		global $wpdb;
+		$table = Database::images_table();
+
+		$names = (array) $wpdb->get_col(
+			$wpdb->prepare( "SELECT filename FROM {$table} WHERE gallery_id = %d", $gallery_id )
+		);
+
+		// Only edited images carry an original; fetch just those rows' meta.
+		$metas = (array) $wpdb->get_col(
+			$wpdb->prepare(
+				"SELECT meta FROM {$table} WHERE gallery_id = %d AND meta LIKE %s",
+				$gallery_id,
+				'%' . $wpdb->esc_like( '"original"' ) . '%'
+			)
+		);
+		foreach ( $metas as $meta ) {
+			$decoded = json_decode( (string) $meta, true );
+			if ( is_array( $decoded ) && ! empty( $decoded['original']['filename'] ) ) {
+				$names[] = (string) $decoded['original']['filename'];
+			}
+		}
+
+		return array_values( array_filter( array_map( 'strval', $names ), 'strlen' ) );
+	}
+
 	public static function count_by_gallery( int $gallery_id ): int {
 		global $wpdb;
 		$table = Database::images_table();

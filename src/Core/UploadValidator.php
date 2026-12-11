@@ -26,7 +26,7 @@ class UploadValidator {
 	 */
 	public static function validate( array $file ): true|WP_Error {
 		if ( ! empty( $file['error'] ) ) {
-			return new WP_Error( 'upload_error', __( 'File upload error.', 'bltgallery' ), [ 'status' => 400 ] );
+			return self::upload_error( (int) $file['error'] );
 		}
 
 		if ( $file['size'] > self::MAX_UPLOAD_SIZE ) {
@@ -55,5 +55,35 @@ class UploadValidator {
 		}
 
 		return true;
+	}
+
+	/**
+	 * A short, specific reason for a failed PHP upload (UPLOAD_ERR_*), so a
+	 * bulk upload can say why each file failed. Never includes server paths.
+	 */
+	private static function upload_error( int $code ): WP_Error {
+		switch ( $code ) {
+			case UPLOAD_ERR_INI_SIZE:
+			case UPLOAD_ERR_FORM_SIZE:
+				return new WP_Error(
+					'file_too_large',
+					sprintf(
+						/* translators: %s: max size in MB */
+						__( 'File too large for this server (max %s MB).', 'bltgallery' ),
+						(string) round( wp_max_upload_size() / 1_048_576, 1 )
+					),
+					[ 'status' => 413 ]
+				);
+			case UPLOAD_ERR_PARTIAL:
+				$message = __( 'The upload was interrupted. Please try again.', 'bltgallery' );
+				break;
+			case UPLOAD_ERR_NO_FILE:
+				$message = __( 'No file uploaded.', 'bltgallery' );
+				break;
+			default: // UPLOAD_ERR_NO_TMP_DIR, UPLOAD_ERR_CANT_WRITE, UPLOAD_ERR_EXTENSION.
+				$message = __( 'The server could not save the upload.', 'bltgallery' );
+		}
+
+		return new WP_Error( 'upload_error', $message, [ 'status' => 400 ] );
 	}
 }

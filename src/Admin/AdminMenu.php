@@ -601,6 +601,10 @@ class AdminMenu {
 				// Role slug => translated label, for the Front-End Gallery
 				// settings panel's "allowed roles" checkboxes.
 				'roles'    => wp_roles()->get_names(),
+				// Largest file the uploader can send (the smaller of PHP's
+				// limits and the plugin's own cap), so an oversized file is
+				// reported by name before it is sent.
+				'maxUploadSize' => min( (int) wp_max_upload_size(), \BltGallery\Core\UploadValidator::MAX_UPLOAD_SIZE ),
 			]
 		);
 	}
