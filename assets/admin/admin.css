@@ -147,6 +147,23 @@
 	overflow: hidden;
 }
 
+/* A failed file shows its whole name, so it can be found and sent again. */
+.bltgallery-uploader__progress-item.is-failed { align-items: baseline; gap: 0; }
+.bltgallery-uploader__progress-item.is-failed .bltgallery-uploader__filename {
+	flex: 0 1 auto;
+	white-space: normal;
+	overflow-wrap: anywhere;
+}
+
+/* End-of-batch list of the files that failed, by name. */
+.bltgallery-upload-summary ul {
+	list-style: disc;
+	margin: 0 0 .5em 1.5em;
+	max-height: 16em;
+	overflow-y: auto;
+}
+.bltgallery-upload-summary li { margin: .15em 0; overflow-wrap: anywhere; }
+
 /* ── Image Grid ───────────────────────────────────────────────────────── */
 
 .bltgallery-image-grid__hint  { color: #64748b; font-size: .8rem; margin-bottom: .75rem; }

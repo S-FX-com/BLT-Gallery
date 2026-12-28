@@ -1188,8 +1188,33 @@
 			handleFiles( e.dataTransfer.files );
 		} );
 
+		// Files picked or dropped since the uploader was last idle. Drops made
+		// while uploads are still running join the same batch, so the summary
+		// shown when everything has finished covers all of them.
+		let batch = null;
+
 		function handleFiles( files ) {
-			Array.from( files ).forEach( uploadFile );
+			const list = Array.from( files );
+			if ( ! list.length ) return;
+			if ( ! batch ) batch = { total: 0, saved: 0, failed: [] };
+			batch.total += list.length;
+			list.forEach( uploadFile );
+			fileInput.value = ''; // Let the same file be picked again after a failure.
+		}
+
+		function finish( file, li, error ) {
+			if ( error ) {
+				batch.failed.push( { name: file.name, reason: error } );
+				li.classList.add( 'is-failed' );
+				li.innerHTML = `<span class="bltgallery-uploader__filename" title="${ escAttr( file.name ) }">${ escHtml( file.name ) }</span><span class="bltgallery-error"> — ${ escHtml( error ) }</span>`;
+			} else {
+				batch.saved++;
+			}
+
+			if ( batch.saved + batch.failed.length === batch.total ) {
+				showUploadSummary( batch );
+				batch = null;
+			}
 		}
 
 		function uploadFile( file ) {
@@ -1198,10 +1223,18 @@
 			li.id        = 'zyg-upload-' + id;
 			li.className = 'bltgallery-uploader__progress-item';
 			li.innerHTML = `
-				<span class="bltgallery-uploader__filename">${ escHtml( file.name ) }</span>
+				<span class="bltgallery-uploader__filename" title="${ escAttr( file.name ) }">${ escHtml( file.name ) }</span>
 				<progress value="0" max="100" class="bltgallery-uploader__bar"></progress>
 			`;
 			progressList.appendChild( li );
+
+			// Too big for the server: say so now instead of sending it and
+			// getting back a bare error page.
+			const max = Number( cfg.maxUploadSize ) || 0;
+			if ( max && file.size > max ) {
+				finish( file, li, `File too large (max ${ formatMb( max ) } MB).` );
+				return;
+			}
 
 			const bar  = li.querySelector( 'progress' );
 			const body = new FormData();
@@ -1216,24 +1249,70 @@
 			};
 
 			xhr.onload = () => {
+				let data = null;
+				try { data = JSON.parse( xhr.responseText ); } catch {}
+
 				if ( xhr.status === 201 ) {
+					if ( ! data || ! data.id ) {
+						// Saved, but the reply was unreadable (e.g. a PHP notice
+						// printed into it), so the grid can't show it yet.
+						finish( file, li, 'Uploaded, but the server reply could not be read. Reload the page to check it.' );
+						return;
+					}
 					bar.value = 100;
-					const image = JSON.parse( xhr.responseText );
-					onUploaded( image );
 					setTimeout( () => li.remove(), 1500 );
-				} else {
-					let msg = 'Upload failed.';
-					try { msg = JSON.parse( xhr.responseText )?.message ?? msg; } catch {}
-					li.innerHTML = `<span class="bltgallery-uploader__filename">${ escHtml( file.name ) }</span><span class="bltgallery-error"> — ${ escHtml( msg ) }</span>`;
+					try {
+						onUploaded( data );
+					} finally {
+						finish( file, li, null );
+					}
+					return;
 				}
+
+				let msg = data?.message;
+				if ( ! msg ) {
+					msg = xhr.status === 413
+						? 'File too large for this server.'
+						: `Upload failed (HTTP ${ xhr.status }).`;
+				}
+				finish( file, li, msg );
 			};
 
-			xhr.onerror = () => {
-				li.innerHTML = `<span class="bltgallery-uploader__filename">${ escHtml( file.name ) }</span><span class="bltgallery-error"> — Network error.</span>`;
-			};
+			xhr.onerror = () => finish( file, li, 'Network error.' );
 
 			xhr.send( body );
 		}
+	}
+
+	/**
+	 * After a batch of uploads finishes: if any file failed, list every one
+	 * of them by the name it had on the uploader's computer, with the reason,
+	 * so they can be found and sent again. The notice stays until dismissed.
+	 */
+	function showUploadSummary( batch ) {
+		if ( ! batch.failed.length ) {
+			if ( batch.total > 1 ) showNotice( `All ${ batch.total } images uploaded.` );
+			return;
+		}
+
+		const el = document.getElementById( 'bltgallery-notice' );
+		if ( ! el ) return;
+
+		const n       = batch.failed.length;
+		const files   = ( count ) => `${ count } file${ count === 1 ? '' : 's' }`;
+		const heading = batch.saved
+			? `${ files( n ) } of ${ batch.total } failed to upload. The other ${ batch.saved } ${ batch.saved === 1 ? 'was' : 'were' } added to the gallery.`
+			: ( n === 1 ? 'The file failed to upload.' : `All ${ n } files failed to upload.` );
+		const items = batch.failed
+			.map( ( f ) => `<li><strong>${ escHtml( f.name ) }</strong> — ${ escHtml( f.reason ) }</li>` )
+			.join( '' );
+
+		el.innerHTML = `<div class="notice notice-${ batch.saved ? 'warning' : 'error' } is-dismissible bltgallery-notice bltgallery-upload-summary" role="alert"><p><strong>${ escHtml( heading ) }</strong></p><ul>${ items }</ul><button type="button" class="notice-dismiss" onclick="this.parentElement.remove()"><span class="screen-reader-text">Dismiss</span></button></div>`;
+		el.scrollIntoView( { behavior: 'smooth', block: 'nearest' } );
+	}
+
+	function formatMb( bytes ) {
+		return String( Math.round( ( bytes / 1048576 ) * 10 ) / 10 );
 	}
 
 	/**

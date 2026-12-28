@@ -32,14 +32,42 @@ class ImageProcessor {
 	];
 
 	/**
+	 * File extensions accepted for each image type. The first one is used
+	 * when the uploaded name carries none of them.
+	 */
+	const TYPE_EXTENSIONS = [
+		'image/jpeg' => [ 'jpg', 'jpeg', 'jpe' ],
+		'image/png'  => [ 'png' ],
+		'image/gif'  => [ 'gif' ],
+		'image/webp' => [ 'webp' ],
+		'image/avif' => [ 'avif' ],
+	];
+
+	/**
+	 * Longest stored file name stem, in bytes. Leaves room under the usual
+	 * 255-byte file name limit for a "-123" collision suffix and the longest
+	 * derived name ("{stem}-edited-xxxxxxxx-medium.webp").
+	 */
+	const MAX_STEM_BYTES = 150;
+
+	/**
 	 * Process an uploaded file and populate an Image model.
 	 *
-	 * @param string  $tmp_path Absolute path to the uploaded temp file.
-	 * @param Gallery $gallery  Destination gallery (provides id + folder name).
+	 * @param string      $tmp_path      Absolute path to the uploaded temp file.
+	 * @param Gallery     $gallery       Destination gallery (provides id + folder name).
+	 * @param string|null $original_name The name the file had on the uploader's
+	 *                                   computer ($_FILES[..]['name']). When given,
+	 *                                   the file is stored under that name, made
+	 *                                   safe and unique, with an extension that
+	 *                                   matches its real type. When null, the
+	 *                                   name of $tmp_path is used as before
+	 *                                   (media library and importer copies,
+	 *                                   whose source files have real names,
+	 *                                   and the front-end uploader).
 	 * @return Image  Populated model (not yet persisted).
 	 * @throws \RuntimeException On processing failure.
 	 */
-	public function process_upload( string $tmp_path, Gallery $gallery ): Image {
+	public function process_upload( string $tmp_path, Gallery $gallery, ?string $original_name = null ): Image {
 		// Determine destination directory inside WP uploads.
 		$upload_dir = wp_upload_dir();
 		$dest_dir   = trailingslashit( $upload_dir['basedir'] ) . 'bltgallery/' . $gallery->storage_folder() . '/';
@@ -48,18 +76,47 @@ class ImageProcessor {
 			throw new \RuntimeException( 'Could not create upload directory.' );
 		}
 
-		// Sanitise filename and copy to destination.
-		$original_name = sanitize_file_name( basename( $tmp_path ) );
-		$dest_path     = $dest_dir . $original_name;
-		$dest_path     = $this->unique_path( $dest_path );
+		// The real type, read from the file's content — never from its name
+		// or the type the browser claimed.
+		$mime = self::detect_mime( $tmp_path );
 
-		if ( ! copy( $tmp_path, $dest_path ) ) {
-			throw new \RuntimeException( 'Could not move uploaded file.' );
+		if ( null !== $original_name ) {
+			if ( ! isset( self::TYPE_EXTENSIONS[ $mime ] ) ) {
+				throw new \RuntimeException( 'The file is not a recognised image.' );
+			}
+
+			// Reserve a unique name built from the uploader's own file name,
+			// then fill it.
+			$dest_path = $this->reserve_upload_path( $dest_dir, $original_name, $mime, $gallery );
+
+			if ( ! copy( $tmp_path, $dest_path ) ) {
+				wp_delete_file( $dest_path );
+				throw new \RuntimeException( 'Could not move uploaded file.' );
+			}
+		} else {
+			// Sanitise filename and copy to destination.
+			$source_name = sanitize_file_name( basename( $tmp_path ) );
+			$dest_path   = $dest_dir . $source_name;
+			$dest_path   = $this->unique_path( $dest_path );
+
+			if ( ! copy( $tmp_path, $dest_path ) ) {
+				throw new \RuntimeException( 'Could not move uploaded file.' );
+			}
+
+			// Importer and media library copies may be types the uploader
+			// doesn't take; fall back to the type their name implies.
+			if ( '' === $mime ) {
+				$mime = (string) wp_check_filetype( $dest_path )['type'];
+			}
 		}
 
 		// Read dimensions via WP image editor.
 		$editor = wp_get_image_editor( $dest_path );
 		if ( is_wp_error( $editor ) ) {
+			if ( null !== $original_name ) {
+				// Free the name, so retrying the same file gets it back.
+				wp_delete_file( $dest_path );
+			}
 			throw new \RuntimeException( 'Image editor error: ' . $editor->get_error_message() );
 		}
 
@@ -73,7 +130,6 @@ class ImageProcessor {
 		unset( $editor ); // No longer needed; thumbnails open their own instances.
 
 		$filesize = (int) filesize( $dest_path );
-		$mime     = wp_check_filetype( $dest_path )['type'] ?: 'image/jpeg';
 
 		// Generate thumbnails and WebP variants.
 		$thumbs = $this->generate_thumbnails( $dest_dir, basename( $dest_path ) );
@@ -205,6 +261,169 @@ class ImageProcessor {
 	 */
 	public function build_thumbnails( string $path ): array {
 		return $this->generate_thumbnails( trailingslashit( dirname( $path ) ), basename( $path ) );
+	}
+
+	/**
+	 * An image's real MIME type, read from the file's content (magic bytes),
+	 * or '' when the content is not an image.
+	 */
+	public static function detect_mime( string $path ): string {
+		$mime = (string) wp_get_image_mime( $path );
+
+		// wp_get_image_mime() relies on the host's image functions, which on
+		// older PHP builds may not know AVIF; fileinfo is the fallback.
+		if ( '' === $mime && function_exists( 'finfo_open' ) ) {
+			$finfo = finfo_open( FILEINFO_MIME_TYPE );
+			if ( $finfo ) {
+				$mime = (string) finfo_file( $finfo, $path );
+				finfo_close( $finfo );
+			}
+		}
+
+		return str_starts_with( $mime, 'image/' ) ? $mime : '';
+	}
+
+	/**
+	 * Default title for an upload: the uploader's file name without its
+	 * extension, the way WordPress titles a media library upload
+	 * ("IMG_2045.jpg" → "IMG_2045").
+	 */
+	public static function title_from_filename( string $name ): string {
+		$name = wp_basename( $name );
+		$ext  = pathinfo( $name, PATHINFO_EXTENSION );
+		$stem = '' !== $ext ? wp_basename( $name, '.' . $ext ) : $name;
+
+		return sanitize_text_field( $stem );
+	}
+
+	/**
+	 * Build the stored file name for an upload from the uploader's own file
+	 * name, and claim it on disk.
+	 *
+	 * The name is sanitised with sanitize_file_name(), given an extension
+	 * that matches the file's real type (a PNG named "photo.jpg" becomes
+	 * "photo.png"; a matching extension is kept, lower-cased like core does:
+	 * ".JPG" → ".jpg", ".jpeg" stays), and made unique within the gallery: "photo.jpg",
+	 * then "photo-1.jpg", "photo-2.jpg" …
+	 *
+	 * A name counts as taken when its stem is already used in the gallery
+	 * folder or by a row of this gallery (so a file whose local copy was
+	 * deleted after offloading still blocks its bucket key), or when this
+	 * upload's thumbnails ("{stem}-thumb.webp" …) would land on an existing
+	 * file. Stems compare case-insensitively, for case-insensitive disks.
+	 *
+	 * The file is created empty with an exclusive open before returning, so
+	 * two uploads of the same name running at once can't both take it.
+	 *
+	 * @return string Absolute path of the claimed (empty) file.
+	 * @throws \RuntimeException When no name can be claimed.
+	 */
+	private function reserve_upload_path( string $dest_dir, string $original_name, string $mime, Gallery $gallery ): string {
+		$client = wp_basename( str_replace( '\\', '/', $original_name ) );
+		$ext    = (string) pathinfo( $client, PATHINFO_EXTENSION );
+		$stem   = '' !== $ext ? wp_basename( $client, '.' . $ext ) : $client;
+
+		// Keep the uploader's extension only when it matches the real type.
+		// Lower-cased, as wp_unique_filename() does for media uploads.
+		$ext     = strtolower( $ext );
+		$allowed = self::TYPE_EXTENSIONS[ $mime ];
+		if ( ! in_array( $ext, $allowed, true ) ) {
+			$ext = $allowed[0];
+		}
+
+		$safe = sanitize_file_name( ( '' !== trim( $stem ) ? $stem : 'image' ) . '.' . $ext );
+		$stem = (string) pathinfo( $safe, PATHINFO_FILENAME );
+		if ( strlen( $stem ) > self::MAX_STEM_BYTES ) {
+			$stem = function_exists( 'mb_strcut' )
+				? mb_strcut( $stem, 0, self::MAX_STEM_BYTES, 'UTF-8' )
+				: substr( $stem, 0, self::MAX_STEM_BYTES );
+			$stem = rtrim( $stem, '.-_' );
+		}
+		if ( '' === $stem ) {
+			$stem = 'image';
+		}
+
+		$taken = $this->taken_stems( $dest_dir, $gallery );
+
+		for ( $i = 0; $i < 1000; $i++ ) {
+			$candidate = 0 === $i ? $stem : "{$stem}-{$i}";
+			if ( $this->stem_taken( $candidate, $taken ) ) {
+				continue;
+			}
+
+			// Core's own check (and its filter). It may pick another name, e.g.
+			// "photo-800x600.jpg" → "photo-800x600-1.jpg"; take that only if
+			// it is free by the rules above too and keeps the extension.
+			$file   = "{$candidate}.{$ext}";
+			$unique = wp_unique_filename( $dest_dir, $file );
+			if ( $unique !== $file ) {
+				if ( pathinfo( $unique, PATHINFO_EXTENSION ) !== $ext
+					|| $this->stem_taken( (string) pathinfo( $unique, PATHINFO_FILENAME ), $taken )
+				) {
+					continue;
+				}
+				$file = $unique;
+			}
+
+			// Exclusive create: fails if another request claimed it first.
+			$handle = @fopen( $dest_dir . $file, 'x' ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.file_system_operations_fopen
+			if ( false === $handle ) {
+				continue;
+			}
+			fclose( $handle ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+
+			return $dest_dir . $file;
+		}
+
+		throw new \RuntimeException( 'Could not find a free file name for the upload.' );
+	}
+
+	/**
+	 * Lower-cased file name stems already in use for a gallery: every file in
+	 * its folder, plus every file name its rows record (current and, for
+	 * edited images, preserved original), with the thumbnail names derived
+	 * from them.
+	 *
+	 * @return array<string, true>
+	 */
+	private function taken_stems( string $dest_dir, Gallery $gallery ): array {
+		$taken = [];
+
+		foreach ( (array) scandir( $dest_dir ) as $entry ) {
+			$entry = (string) $entry;
+			if ( '' !== $entry && '.' !== $entry[0] ) {
+				$taken[ strtolower( pathinfo( $entry, PATHINFO_FILENAME ) ) ] = true;
+			}
+		}
+
+		foreach ( ImageRepository::filenames_in_gallery( $gallery->id ) as $filename ) {
+			$base           = strtolower( pathinfo( $filename, PATHINFO_FILENAME ) );
+			$taken[ $base ] = true;
+			foreach ( array_keys( self::THUMBNAIL_SIZES ) as $size ) {
+				$taken[ "{$base}-{$size}" ] = true;
+			}
+		}
+
+		return $taken;
+	}
+
+	/**
+	 * Whether a stem — or one of the thumbnail names it would produce —
+	 * is already in use.
+	 *
+	 * @param array<string, true> $taken From taken_stems().
+	 */
+	private function stem_taken( string $stem, array $taken ): bool {
+		$stem = strtolower( $stem );
+		if ( isset( $taken[ $stem ] ) ) {
+			return true;
+		}
+		foreach ( array_keys( self::THUMBNAIL_SIZES ) as $size ) {
+			if ( isset( $taken[ "{$stem}-{$size}" ] ) ) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	/**

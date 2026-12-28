@@ -390,8 +390,8 @@ class ImageEditor {
 	}
 
 	/**
-	 * An image's real type. The admin uploader stores files under PHP's
-	 * temporary upload name, so for those the recorded type falls back to
+	 * An image's real type. Before 4.0.4 the admin uploader stored files
+	 * under PHP's temporary upload name, so for those the recorded type is
 	 * image/jpeg whatever the file really is. When a local file's name has
 	 * no image extension, ask the file itself; otherwise trust the record.
 	 */

@@ -87,12 +87,28 @@ class UploadEndpoint {
 			return $validation;
 		}
 
+		// The name the file had on the uploader's computer. $file['tmp_name']
+		// is PHP's temporary file ("phpLo0Pn3", "phpA1B2.tmp" on Windows) and
+		// must never become the stored name or the title.
+		$client_name = (string) ( $file['name'] ?? '' );
+
 		// Process: resize, strip EXIF, generate thumbs.
 		try {
 			$processor = new ImageProcessor();
-			$image     = $processor->process_upload( $file['tmp_name'], $gallery );
+			$image     = $processor->process_upload( $file['tmp_name'], $gallery, $client_name );
 		} catch ( \Throwable $e ) {
 			return new WP_Error( 'processing_failed', $e->getMessage(), [ 'status' => 500 ] );
+		}
+
+		// Title: one sent with the upload wins; otherwise the uploader's file
+		// name without its extension, as WordPress does for media uploads.
+		$title = $request->get_param( 'title' );
+		$title = is_string( $title ) ? sanitize_text_field( $title ) : '';
+		if ( '' === $title ) {
+			$title = ImageProcessor::title_from_filename( $client_name );
+		}
+		if ( '' !== $title ) {
+			$image->meta['title'] = $title;
 		}
 
 		// Hand it to whichever remote store is configured. Local storage is a
